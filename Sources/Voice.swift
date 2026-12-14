@@ -63,6 +63,26 @@ struct VoiceProfile: Codable {
         return anchors + best
     }
 
+    /// A run of six or more words the output shares with one of the user's past messages but not
+    /// with the draft or conversation: the model copied an old message instead of writing a new one.
+    func copiedSpan(in output: String, known: String) -> String? {
+        func tokens(_ s: String) -> [String] {
+            s.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "'" }.map(String.init)
+        }
+        let out = tokens(output)
+        let n = 6
+        guard out.count >= n else { return nil }
+        let knownText = " " + tokens(known).joined(separator: " ") + " "
+        let past = examples.map { " " + tokens($0.text).joined(separator: " ") + " " }
+        for i in 0...(out.count - n) {
+            let gram = " " + out[i..<(i + n)].joined(separator: " ") + " "
+            if !knownText.contains(gram), past.contains(where: { $0.contains(gram) }) {
+                return out[i..<(i + n)].joined(separator: " ")
+            }
+        }
+        return nil
+    }
+
     func promptBlock(for draft: String) -> String {
         var s = """
 

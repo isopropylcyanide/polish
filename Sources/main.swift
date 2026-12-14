@@ -5,6 +5,16 @@ if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--test" {
     exit(0)
 }
 
+if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--reply" {
+    CLIReply.run(Array(CommandLine.arguments.dropFirst(2)))
+    exit(0)
+}
+
+if CommandLine.arguments.count > 3, CommandLine.arguments[1] == "--check-details" {
+    print(Prompt.unsupportedDetails(in: CommandLine.arguments[2], context: CommandLine.arguments[3], gist: nil))
+    exit(0)
+}
+
 if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--test-rich" {
     guard let parsed = SlackRich.fromTexty(CommandLine.arguments[2]) else { print("could not parse texty"); exit(1) }
     print("marked:\n\(parsed.marked)\n")

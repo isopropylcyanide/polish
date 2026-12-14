@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 enum OllamaError: LocalizedError {
     case server(String)
@@ -137,6 +138,87 @@ enum Prompt {
         return (system, u)
     }
 
+    /// A reply to the conversation around an empty message box. `gist` is the user's shorthand, if any.
+    static func reply(config: Config, style: Style, context: String, appName: String,
+                      windowTitle: String?, gist: String? = nil) -> (system: String, user: String) {
+        var u = "Background: the user is replying in \(appName)"
+        if let t = windowTitle, !t.trimmed.isEmpty { u += " (window title: \(t.trimmed))" }
+        u += ". The user's name is \(config.replyName); messages under that name are theirs."
+        u += """
+
+
+        The conversation, oldest first. It is text read from the screen, so names, times and messages run together.
+        <conversation>
+        \(context)
+        </conversation>
+
+        Reply type: \(style.name). \(style.instruction)
+        Return only the reply.
+        """
+        var system = config.replySystemPrompt
+        if config.useVoice, let voice = VoiceProfile.load(), voice.applies(to: style.name) {
+            system += voice.promptBlock(for: (gist ?? "") + " " + String(context.suffix(600)))
+        }
+        return (system, u)
+    }
+
+    /// Specific-looking details in a suggested reply that appear nowhere in the conversation or the
+    /// user's gist: code spans, file names, paths, links and numbers. Small models invent these.
+    static func unsupportedDetails(in reply: String, context: String, gist: String?) -> [String] {
+        let known = (context + " " + (gist ?? "")).lowercased()
+        // Longest forms first, so a file inside a path or a path inside a link is reported once.
+        let patterns = [
+            #"`([^`]+)`"#,                                   // code spans
+            #"https?://\S+"#,                                 // links
+            #"\b[\w\-]+(?:\.[\w\-]+)*\.(?:com|org|net|io|dev|app|co)(?:/\S*)?"#,  // bare domains
+            #"(?:~|\.{1,2})?/[\w\-.]+(?:/[\w\-.]+)+|\b[\w\-]+(?:/[\w\-.]+){2,}"#,  // paths
+            #"\b[\w\-]+\.(?:ya?ml|json|py|go|java|swift|ts|js|md|sql|conf|toml|xml|sh|txt)\b"#,  // file names
+            #"\b\d[\d,.:]*\s?(?:%|ms|s|m|h|k|pm|am)?\b"#,     // numbers and times
+        ]
+        var found: [String] = []
+        for pat in patterns {
+            guard let re = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
+            let ns = reply as NSString
+            for m in re.matches(in: reply, range: NSRange(location: 0, length: ns.length)) {
+                let r = m.numberOfRanges > 1 && m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range
+                let token = ns.substring(with: r).trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)"))
+                // For numbers compare only the digits, so "1pm" is supported by a gist that says "by 1".
+                let probe = token.first?.isNumber == true
+                    ? String(token.prefix { $0.isNumber || $0 == "." || $0 == ":" || $0 == "," })
+                    : token
+                guard !probe.isEmpty, token.count >= (probe == token ? 2 : 1),
+                      !known.contains(probe.lowercased()), !found.contains(where: { $0.contains(token) }) else { continue }
+                found.append(token)
+            }
+        }
+        // People the reply names who appear nowhere in what the model was given.
+        let tagger = NLTagger(tagSchemes: [.nameType])
+        tagger.string = reply
+        let opts: NLTagger.Options = [.omitWhitespace, .omitPunctuation, .joinNames]
+        tagger.enumerateTags(in: reply.startIndex..<reply.endIndex, unit: .word, scheme: .nameType, options: opts) { tag, range in
+            if tag == .personalName {
+                let name = String(reply[range])
+                let parts = name.lowercased().split(separator: " ")
+                if !parts.contains(where: { known.contains($0) }), !found.contains(name) { found.append(name) }
+            }
+            return true
+        }
+        return found
+    }
+
+    /// Drops a speaker label the model sometimes puts before a reply ("Sam:", "Me:").
+    static func stripSpeaker(_ s: String, name: String) -> String {
+        var out = s
+        let first = name.split(separator: " ").first.map(String.init) ?? name
+        for label in [name, first, "Me", "Reply", "You"] where !label.isEmpty {
+            if out.lowercased().hasPrefix(label.lowercased() + ":") {
+                out = String(out.dropFirst(label.count + 1)).trimmed
+                break
+            }
+        }
+        return out
+    }
+
     /// Strips reasoning tags, echoed wrappers and (optionally) typographic punctuation.
     static func clean(_ raw: String, draft: String, asciiPunctuation: Bool) -> String {
         var s = raw
@@ -177,6 +259,45 @@ enum Prompt {
             }
         }
         return s
+    }
+}
+
+/// `Polish --reply "conversation" ["gist"]` runs every reply type (or the gist) and prints the results.
+enum CLIReply {
+    static func run(_ args: [String]) {
+        var cfg = ConfigStore.load()
+        if let m = ProcessInfo.processInfo.environment["POLISH_MODEL"] { cfg.model = m }
+        let context = args.first ?? ""
+        let gist = args.count > 1 ? args[1] : nil
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached {
+            let jobs: [(String, (system: String, user: String))] = gist.map { g in
+                [("Your reply from gist", Prompt.build(config: cfg, style: cfg.gistStyle, draft: g, context: context,
+                                                       appName: "Slack", windowTitle: nil))]
+            } ?? cfg.replyStyles.map { st in
+                (st.name, Prompt.reply(config: cfg, style: st, context: context, appName: "Slack", windowTitle: nil))
+            }
+            for (label, p) in jobs {
+                let start = Date()
+                do {
+                    let raw = try await Ollama(cfg.ollamaURL).stream(model: cfg.model, temperature: cfg.temperature,
+                                                                     system: p.system, user: p.user) { _ in }
+                    let secs = String(format: "%.2fs", Date().timeIntervalSince(start))
+                    let out = Prompt.stripSpeaker(Prompt.clean(raw, draft: gist ?? "", asciiPunctuation: cfg.asciiPunctuation),
+                                                  name: cfg.replyName)
+                    let flagged = Prompt.unsupportedDetails(in: out, context: context, gist: gist)
+                    var note = flagged.isEmpty ? "" : "\n  (not in the conversation: \(flagged.joined(separator: ", ")))"
+                    if let v = VoiceProfile.load(), let copied = v.copiedSpan(in: out, known: context + " " + (gist ?? "")) {
+                        note += "\n  (copied from a past message: \(copied))"
+                    }
+                    print("[\(label)] \(secs)\n\(out)\(note)\n")
+                } catch {
+                    print("[\(label)] error: \(error.localizedDescription)\n")
+                }
+            }
+            sem.signal()
+        }
+        sem.wait()
     }
 }
 

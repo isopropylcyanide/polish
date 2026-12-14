@@ -22,11 +22,15 @@ struct Config: Codable {
     var stopOllamaOnQuit = true
     var systemPrompt = Config.defaultSystemPrompt
     var styles = Config.defaultStyles
+    var replyButton = true
+    var yourName = ""
+    var replySystemPrompt = Config.defaultReplySystemPrompt
+    var replyStyles = Config.defaultReplyStyles
 
     enum CodingKeys: String, CodingKey {
         case ollamaURL, model, temperature, defaultStyle, useContext, contextChars, showFloatingIcon
         case iconOnSingleLineFields, asciiPunctuation, logContent, excludedApps, autoStartOllama, stopOllamaOnQuit, useVoice
-        case systemPrompt, styles
+        case systemPrompt, styles, replyButton, yourName, replySystemPrompt, replyStyles
     }
 
     init() {}
@@ -52,6 +56,17 @@ struct Config: Codable {
         systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt) ?? d.systemPrompt
         let s = try c.decodeIfPresent([Style].self, forKey: .styles) ?? d.styles
         styles = s.isEmpty ? d.styles : s
+        replyButton = try c.decodeIfPresent(Bool.self, forKey: .replyButton) ?? d.replyButton
+        yourName = try c.decodeIfPresent(String.self, forKey: .yourName) ?? d.yourName
+        replySystemPrompt = try c.decodeIfPresent(String.self, forKey: .replySystemPrompt) ?? d.replySystemPrompt
+        let r = try c.decodeIfPresent([Style].self, forKey: .replyStyles) ?? d.replyStyles
+        replyStyles = r.isEmpty ? d.replyStyles : r
+    }
+
+    /// The name the user goes by in conversations; defaults to the macOS account's full name.
+    var replyName: String {
+        let n = yourName.trimmed
+        return n.isEmpty ? NSFullUserName() : n
     }
 
     var defaultStyleIndex: Int {
@@ -84,8 +99,33 @@ struct Config: Codable {
         Style(name: "Professional", instruction: "Rewrite it as a polished workplace message to a senior colleague: courteous, calm and direct. Replace casual, blunt or emotional wording with neutral professional phrasing. No slang. Contractions are fine."),
         Style(name: "Friendly", instruction: "Rewrite it to sound warm, upbeat and approachable, like a kind teammate. Soften anything blunt or negative. A light casual opener is fine."),
         Style(name: "Shorter", instruction: "Cut it to the fewest words that keep every point and request, ideally half the original length or less. Keep normal grammatical sentences."),
-        Style(name: "Expand", instruction: "The draft is terse notes or shorthand. Expand it into a complete, ready-to-send message that says exactly what the notes say: turn fragments into full sentences, and keep every request, owner and deadline. Notes are usually requests: 'name verb ...' asks that person to do it, so 'ali assign poc' becomes 'Ali, can you assign a PoC?'. Keep acronyms such as PoC, P0, OM and PTAL as acronyms. Do not add facts, reasons, numbers or promises the notes do not contain. Keep it as short as a complete message allows."),
+        Style(name: "Expand", instruction: "The draft is terse notes or shorthand. Expand it into a complete, ready-to-send message that says exactly what the notes say: turn fragments into full sentences, and keep every request, owner and deadline. Notes are usually requests: 'name verb ...' asks that person to do it, so 'ali assign poc' becomes 'Ali, can you assign a PoC?'. If the notes stop mid-sentence, stop there too: never finish them with names, requests or sentences of your own. Keep acronyms such as PoC, P0, PR, UT, XP and PTAL as acronyms. Do not add facts, reasons, numbers or promises the notes do not contain. Keep it as short as a complete message allows."),
     ]
+
+    static let defaultReplySystemPrompt = """
+    You write a reply for the user to send in a conversation. You are writing as the user, in the first person.
+
+    Hard rules:
+    - Reply to the newest message in the conversation that someone other than the user wrote. The newest messages are at the end.
+    - Never invent facts, numbers, causes, names, links, ticket IDs, dates or commitments. When the answer is a specific detail that is not written in the conversation or the user's notes (a file name, a value, a link, a cause, a date), do not guess it: say the user will check and get back to them.
+    - Write like a busy colleague in chat: short and direct. No greeting unless the conversation uses them, no sign-off, no summary of the conversation, no quoting it back.
+    - No @ before names. Plain ASCII punctuation only: straight quotes, no em dashes, no en dashes.
+    - No filler or corporate words such as delve, leverage, utilize, seamless, kindly.
+    - Output only the reply, with no preamble, speaker label, notes or quotes around it.
+    """
+
+    static let defaultReplyStyles: [Style] = [
+        Style(name: "Reply", instruction: "Write the reply the user would most likely send next. Respond to every question in the newest message. Where the conversation contains the answer, give it; where it does not, say what the user will do or when they will know, without making anything up. One to three sentences."),
+        Style(name: "Acknowledge", instruction: "Write one short sentence saying the user has seen it and will look into it. Name the specific thing in a few words."),
+        Style(name: "Thanks", instruction: "Thank them briefly for the specific thing they did or shared. One sentence."),
+    ]
+
+    /// The style that turns the gist typed in reply mode into the reply: Expand, with the
+    /// conversation as context. Falls back to the built-in Expand if the user removed theirs.
+    var gistStyle: Style {
+        styles.first { $0.name.caseInsensitiveCompare("Expand") == .orderedSame }
+            ?? Config.defaultStyles.first { $0.name == "Expand" }!
+    }
 
     // Prompts and styles are only written to config.json once you change them, so improved
     // defaults in new builds reach you automatically. defaults.json shows the current ones.
@@ -107,6 +147,10 @@ struct Config: Codable {
         try c.encode(useVoice, forKey: .useVoice)
         if systemPrompt != Config.defaultSystemPrompt { try c.encode(systemPrompt, forKey: .systemPrompt) }
         if styles != Config.defaultStyles { try c.encode(styles, forKey: .styles) }
+        try c.encode(replyButton, forKey: .replyButton)
+        try c.encode(yourName, forKey: .yourName)
+        if replySystemPrompt != Config.defaultReplySystemPrompt { try c.encode(replySystemPrompt, forKey: .replySystemPrompt) }
+        if replyStyles != Config.defaultReplyStyles { try c.encode(replyStyles, forKey: .replyStyles) }
     }
 }
 
@@ -137,9 +181,11 @@ enum ConfigStore {
     static func writeReference() {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let ref: [String: Any] = [
-            "_note": "Current built-in prompt and styles. Copy systemPrompt or styles into config.json to override them.",
+            "_note": "Current built-in prompts and styles. Copy any of these keys into config.json to override them.",
             "systemPrompt": Config.defaultSystemPrompt,
             "styles": Config.defaultStyles.map { ["name": $0.name, "instruction": $0.instruction] },
+            "replySystemPrompt": Config.defaultReplySystemPrompt,
+            "replyStyles": Config.defaultReplyStyles.map { ["name": $0.name, "instruction": $0.instruction] },
         ]
         if let data = try? JSONSerialization.data(withJSONObject: ref, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
             try? data.write(to: dir.appendingPathComponent("defaults.json"))

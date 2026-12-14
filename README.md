@@ -2,7 +2,7 @@
 
 A macOS menu bar app that rewrites what you are typing, in any app, with a language model running on your own Mac through [Ollama](https://ollama.com). No account, no cloud, no telemetry.
 
-Start typing in a text box and a small button appears in its corner. Click it, or press Ctrl+Option+R, pick a style, and press Return to put the rewrite back in place.
+Start typing in a text box and a small button appears in its corner. Click it, or press Ctrl+Option+R, pick a style, and press Return to put the rewrite back in place. In an empty box the button becomes a reply arrow and drafts a reply to the conversation instead.
 
 ![The rewrite panel above a message box, Professional style selected](docs/screenshots/panel-light.png)
 
@@ -12,6 +12,7 @@ Start typing in a text box and a small button appears in its corner. Click it, o
 - Six styles: Fix, Clearer, Professional, Friendly, Shorter, and Expand, which turns terse notes ("p0 bug, ali assign poc") into a full message.
 - Your own instruction: press Tab, type "less defensive" or "add a thanks", press Return. It refines the rewrite on screen.
 - Reads the text around the box (the thread or email you are replying to) so the rewrite matches the conversation.
+- Suggests replies. In an empty box it offers a reply, an acknowledgement or a thanks, written from the thread. Or type the gist ("yes after standup, ali owns it") and it writes the full reply.
 - Keeps Slack formatting. Bold, links, lists and real @mentions survive the round trip, so a rewritten message still notifies the people it mentions.
 - Optional voice profile: give it examples of your own writing and the Professional and Expand styles sound like you.
 - Runs the Ollama server for you, with status, start, stop and model switching in the menu bar.
@@ -22,6 +23,10 @@ Start typing in a text box and a small button appears in its corner. Click it, o
 | Expand turns notes into a message | Slack mentions, bold and links survive |
 |---|---|
 | ![Expand style](docs/screenshots/expand.png) | ![Slack formatting kept](docs/screenshots/slack-formatting.png) |
+
+| A suggested reply in an empty box |
+|---|
+| ![Reply suggestion](docs/screenshots/reply.png) |
 
 ![Dark appearance, Shorter style](docs/screenshots/panel-dark.png)
 
@@ -61,6 +66,16 @@ The build signs the app with a self-signed certificate it creates in its own key
 
 Select part of your text before triggering to rewrite only that part. The model menu at the top right of the panel switches models and reruns the current style.
 
+## Replies
+
+Click the button in an empty message box (or press Ctrl+Option+R there). Polish reads the conversation above the box and streams a suggested reply. The style chips become reply types: Reply, Acknowledge and Thanks.
+
+The cursor starts in the instruction box. Press Return on its own to insert the suggestion, or type what you actually want to say in your own shorthand and press Return. Polish expands it into the reply with the Expand style, using the thread for context: "yes config change, rolling back now, dont hold release, will confirm by 1" becomes a complete message that says exactly that.
+
+A model only knows what is on screen. When the answer needs something that is not in the thread, such as a file name, a cause or a date, the suggestion says you will check rather than guessing. That is why the gist is the main way to use replies. Replies are pasted as plain text, so a name in a reply is not a Slack mention.
+
+After every rewrite or reply, Polish checks the result. If it contains a file name, path, link, number or person's name that is in neither your text nor the conversation, or repeats six or more words from one of your voice examples, the status line says so before you insert it.
+
 ## How it works
 
 Polish polls the focused element of the frontmost app through the Accessibility API. When it is an editable text area, it shows the button. On trigger it reads the draft (the selection if there is one, otherwise the whole field) and walks the accessibility tree upward, collecting the text that sits before the box, nearest first, up to 3,000 characters. Both go to Ollama with the style instruction. The reply streams into the panel.
@@ -86,10 +101,12 @@ Menu bar > Edit settings opens `~/Library/Application Support/Polish/config.json
 | `autoStartOllama` | `true` | Start `ollama serve` with Polish |
 | `stopOllamaOnQuit` | `true` | Stop the server Polish started when it quits |
 | `useVoice` | `true` | Use voice.json when present |
+| `replyButton` | `true` | Show the button in empty boxes and suggest replies |
+| `yourName` | macOS full name | Your name as it appears in conversations, so replies answer the other person |
 | `asciiPunctuation` | `true` | Replace curly quotes and long dashes the model adds |
 | `logContent` | `false` | Include prompts in the log (off by default) |
 
-The system prompt and styles are built in. `defaults.json` in the same folder shows them. To change them, copy `systemPrompt` or `styles` into config.json.
+The prompts and styles are built in. `defaults.json` in the same folder shows them. To change them, copy `systemPrompt`, `styles`, `replySystemPrompt` or `replyStyles` into config.json.
 
 ## Voice profile
 
@@ -111,6 +128,7 @@ Polish talks only to the Ollama server on your machine. Context and drafts are n
 - Apps that do not expose text through Accessibility, such as some canvas-based editors, cannot be read. For those, select text first and Polish falls back to copying it.
 - Replace uses Cmd+A and Cmd+V. An editor that maps those keys differently will misbehave.
 - Small models drift: they can change meaning or add sentences. Read the rewrite before you send it.
+- Suggested replies cannot know anything outside the visible conversation. Expect a holding reply unless you type the gist.
 
 ## License
 

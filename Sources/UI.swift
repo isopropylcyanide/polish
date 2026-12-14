@@ -7,6 +7,8 @@ import Carbon
 final class IconView: NSView {
     var onClick: (() -> Void)?
     private var hover = false
+    /// Empty box: the button offers a reply instead of a rewrite.
+    var replyMode = false { didSet { if replyMode != oldValue { needsDisplay = true } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -26,7 +28,8 @@ final class IconView: NSView {
         NSBezierPath(ovalIn: r).fill()
         let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
             .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
-        if let img = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "Rewrite")?
+        let symbol = replyMode ? "arrowshape.turn.up.left.fill" : "wand.and.stars"
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: replyMode ? "Suggest a reply" : "Rewrite")?
             .withSymbolConfiguration(cfg) {
             let s = img.size
             img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
@@ -127,8 +130,11 @@ final class Session: ObservableObject {
     @Published var instruction = ""
     @Published var focusRequest = 0
     var onModelChange: ((String, String) -> Void)?
-    private var lastStyle: Style?
-    private var lastSource = ""
+    private enum Job { case rewrite(Style, source: String), reply(Style, gist: String?) }
+    private var lastJob: Job?
+    /// In reply mode, true once the shown text came from the user's own gist, so the next
+    /// instruction refines it instead of starting over.
+    private var outputFromGist = false
 
     let config: Config
     let draft: String
@@ -139,7 +145,11 @@ final class Session: ObservableObject {
     let rich: SlackRich?
     private var task: Task<Void, Never>?
 
-    var styles: [Style] { config.styles }
+    /// Reply mode: the box was empty, so Polish suggests a reply to the conversation instead.
+    var isReply: Bool { draft.trimmed.isEmpty }
+    var styles: [Style] { isReply ? config.replyStyles : config.styles }
+    /// What Tab-and-type does right now: give the gist of a reply, or refine the shown text.
+    var instructionIsGist: Bool { isReply && !outputFromGist }
 
     init(config: Config, draft: String, context: String, appName: String, windowTitle: String?, isSelection: Bool,
          rich: SlackRich? = nil) {
@@ -176,40 +186,73 @@ final class Session: ObservableObject {
         return String(format: "%.1fk chars of context from %@", k, appName)
     }
 
-    /// One of the preset styles, always applied to the original draft.
+    /// One of the preset styles, always applied to the original draft (or, in reply mode, a reply type).
     func run(_ index: Int) {
         guard styles.indices.contains(index) else { return }
         styleIndex = index
-        start(style: styles[index], source: draft, temperature: config.temperature)
+        outputFromGist = false
+        if isReply {
+            start(.reply(styles[index], gist: nil), temperature: config.temperature)
+        } else {
+            start(.rewrite(styles[index], source: draft), temperature: config.temperature)
+        }
     }
 
-    /// A free-text instruction. Refines the shown result if there is one, else the draft.
+    /// A free-text instruction. In reply mode it is first the gist of the reply; after that, and in
+    /// rewrite mode, it refines the shown result (or the draft when nothing is shown yet).
     func runCustom() {
         let text = instruction.trimmed
         guard !text.isEmpty else { return }
-        let source = output.isEmpty ? draft : output
         styleIndex = -1
-        start(style: Style(name: "Custom", instruction: text), source: source, temperature: config.temperature)
+        if instructionIsGist {
+            // The gist is a draft in the user's shorthand: expand it, with the conversation as context.
+            outputFromGist = true
+            instruction = ""
+            start(.rewrite(config.gistStyle, source: text), temperature: config.temperature)
+            return
+        }
+        let source = output.isEmpty ? draft : output
+        start(.rewrite(Style(name: "Custom", instruction: text), source: source), temperature: config.temperature)
     }
 
     /// Re-runs the last request. `fresh` raises the temperature for a different take.
     func retry(fresh: Bool = true) {
-        guard let style = lastStyle else { run(styleIndex >= 0 ? styleIndex : config.defaultStyleIndex); return }
+        guard let job = lastJob else { run(styleIndex >= 0 ? styleIndex : (isReply ? 0 : config.defaultStyleIndex)); return }
         let t = fresh ? min(1.0, config.temperature + 0.4) : config.temperature
-        start(style: style, source: lastSource, temperature: t)
+        start(job, temperature: t)
     }
 
-    private func start(style: Style, source: String, temperature: Double) {
+    private func start(_ job: Job, temperature: Double) {
         task?.cancel()
-        lastStyle = style
-        lastSource = source
+        lastJob = job
+        let style: Style
+        let source: String
+        let p: (system: String, user: String)
+        switch job {
+        case .rewrite(let st, let src):
+            style = st
+            source = src
+            p = Prompt.build(config: config, style: st, draft: src, context: context,
+                             appName: appName, windowTitle: windowTitle, slackFormatting: rich != nil)
+        case .reply(let st, let gist):
+            style = st
+            source = gist ?? ""
+            p = Prompt.reply(config: config, style: st, context: context, appName: appName,
+                             windowTitle: windowTitle, gist: gist)
+        }
         output = ""
         streaming = true
         status = "Writing with \(model)..."
         let cfg = config
         let model = model
-        let p = Prompt.build(config: cfg, style: style, draft: source, context: context,
-                             appName: appName, windowTitle: windowTitle, slackFormatting: rich != nil)
+        let reply = isReply
+        let name = cfg.replyName
+        // In reply mode the source is the gist (or nothing), so clean() keeps only the @names the
+        // user typed and drops any the model adds.
+        let finish: (String) -> String = { raw in
+            let c = Prompt.clean(raw, draft: source, asciiPunctuation: cfg.asciiPunctuation)
+            return reply ? Prompt.stripSpeaker(c, name: name) : c
+        }
         if cfg.logContent { Log.write("prompt system:\n\(p.system)\nprompt user:\n\(p.user)") }
         let started = Date()
         task = Task { [weak self] in
@@ -217,24 +260,41 @@ final class Session: ObservableObject {
                 let raw = try await Ollama(cfg.ollamaURL).stream(
                     model: model, temperature: temperature, system: p.system, user: p.user
                 ) { full in
-                    let shown = Prompt.clean(full, draft: source, asciiPunctuation: cfg.asciiPunctuation)
+                    let shown = finish(full)
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.streaming else { return }
                         self.output = shown
                     }
                 }
                 guard let self, !Task.isCancelled else { return }
-                self.output = Prompt.clean(raw, draft: source, asciiPunctuation: cfg.asciiPunctuation)
+                self.output = finish(raw)
                 self.streaming = false
                 let secs = String(format: "%.1fs", Date().timeIntervalSince(started))
-                self.status = "\(style.name) in \(secs), \(self.contextSummary). R retries."
+                self.status = !reply ? "\(style.name) in \(secs), \(self.contextSummary). R retries."
+                    : self.outputFromGist ? "Your reply in \(secs), \(self.contextSummary). R retries, Tab refines."
+                    : "\(style.name) in \(secs), \(self.contextSummary). Type what you want to say, or Return inserts this."
+                // Safety net for small models: details, names or whole phrases that came from nowhere.
+                let typed: String = {
+                    switch self.lastJob {
+                    case .rewrite(_, let src)?: return src
+                    case .reply(_, let g)?: return g ?? ""
+                    case nil: return ""
+                    }
+                }()
+                let flagged = Prompt.unsupportedDetails(in: self.output, context: self.context + " " + self.draft, gist: typed)
+                if !flagged.isEmpty {
+                    self.status = "Not in your text or the conversation: \(flagged.joined(separator: ", ")). Check before sending, or press R."
+                } else if cfg.useVoice, let voice = VoiceProfile.load(), voice.applies(to: style.name),
+                          let copied = voice.copiedSpan(in: self.output, known: self.context + " " + typed) {
+                    self.status = "Copied from one of your past messages: \"\(copied)...\". Check before sending, or press R."
+                }
                 if let check = self.rich?.toOps(self.output) {
                     let dropped = check.missingMentions + check.missingLinks.map { "link \"\($0)\"" }
                     if !dropped.isEmpty {
                         self.status = "Dropped \(dropped.joined(separator: ", ")). Press R to retry, or replace anyway."
                     }
                 }
-                Log.write("rewrite done style=\(style.name) secs=\(secs) in=\(source.count) out=\(self.output.count) temp=\(temperature)")
+                Log.write("\(reply ? "reply" : "rewrite") done style=\(style.name) secs=\(secs) in=\(source.count) out=\(self.output.count) temp=\(temperature)")
             } catch is CancellationError {
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -312,13 +372,18 @@ struct ResultView: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "text.cursor").font(.system(size: 11)).foregroundStyle(.secondary)
-                TextField(session.output.isEmpty ? "Your own instruction (Tab)"
-                                                 : "Refine this, e.g. less defensive, add a thanks (Tab)",
+                TextField(session.instructionIsGist ? "What do you want to say? e.g. yes after standup, ali owns it"
+                          : session.output.isEmpty ? "Your own instruction (Tab)"
+                          : "Refine this, e.g. less defensive, add a thanks (Tab)",
                           text: $session.instruction)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .focused($fieldFocused)
                     .onSubmit {
+                        if session.instruction.trimmed.isEmpty {
+                            if !session.streaming && !session.output.isEmpty { onReplace() }
+                            return
+                        }
                         session.runCustom()
                         fieldFocused = false
                     }
@@ -364,7 +429,7 @@ struct ResultView: View {
                 Button("Copy", action: onCopy)
                     .controlSize(.small)
                     .disabled(session.output.isEmpty)
-                Button(session.isSelection ? "Replace selection" : "Replace", action: onReplace)
+                Button(session.isReply ? "Insert" : session.isSelection ? "Replace selection" : "Replace", action: onReplace)
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                     .disabled(session.streaming || session.output.isEmpty)

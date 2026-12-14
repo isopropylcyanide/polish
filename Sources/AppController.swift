@@ -17,6 +17,7 @@ struct Capture {
     let context: String
     let windowTitle: String?
     let rich: SlackRich?
+    var isReply: Bool { draft.trimmed.isEmpty }
 
     /// Runs on the AX queue: reads the draft (selection first, else the whole field) and context.
     static func take(app: NSRunningApplication, config: Config) -> Capture? {
@@ -39,9 +40,11 @@ struct Capture {
             draft = s
             isSelection = true
         }
-        guard !draft.trimmed.isEmpty else { return nil }
+        // An empty box means "suggest a reply", which needs a field to type into and a conversation.
+        let reply = draft.trimmed.isEmpty
+        if reply && (field == nil || !config.replyButton || !config.useContext) { return nil }
         var rich: SlackRich?
-        if app.bundleIdentifier == "com.tinyspeck.slackmacgap", field != nil {
+        if !reply, app.bundleIdentifier == "com.tinyspeck.slackmacgap", field != nil {
             let (_, texty) = Paster.captureRich(selectAll: !isSelection)
             if let texty, let parsed = SlackRich.fromTexty(texty), !parsed.marked.trimmed.isEmpty {
                 rich = parsed.rich
@@ -180,15 +183,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     // MARK: floating icon
 
     private func updateIcon(_ field: FocusedField?) {
-        guard let f = field, config.showFloatingIcon, resultPanel == nil, f.charCount >= 2 else {
+        guard let f = field, config.showFloatingIcon, resultPanel == nil,
+              f.charCount >= 2 || (config.replyButton && config.useContext) else {
             if iconPanel.isVisible { iconPanel.orderOut(nil) }
             lastIconLog = ""
             return
         }
-        let key = "\(f.appName)|\(f.role)"
+        let reply = f.charCount < 2
+        iconPanel.iconView.replyMode = reply
+        let key = "\(f.appName)|\(f.role)|\(reply)"
         if key != lastIconLog {
             lastIconLog = key
-            Log.write("icon shown app=\(f.appName) role=\(f.role) frame=\(f.frame)")
+            Log.write("icon shown app=\(f.appName) role=\(f.role) reply=\(reply) chars=\(f.charCount) frame=\(f.frame)")
         }
         iconPanel.setFrameOrigin(iconOrigin(for: f.frame))
         if !iconPanel.isVisible { iconPanel.orderFrontRegardless() }
@@ -237,7 +243,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
             Toast.show("Nothing to rewrite. Type or select some text first.")
             return
         }
-        Log.write("capture draft=\(c.draft.count) selection=\(c.target.isSelection) context=\(c.context.count) field=\(c.target.field?.role ?? "none")")
+        if c.isReply && c.context.trimmed.isEmpty {
+            Log.write("reply: no conversation found")
+            Toast.show("No conversation found to reply to. Type a draft instead.")
+            return
+        }
+        Log.write("capture reply=\(c.isReply) draft=\(c.draft.count) selection=\(c.target.isSelection) context=\(c.context.count) field=\(c.target.field?.role ?? "none")")
         if cfg.logContent { Log.write("context:\n\(c.context)") }
         let s = Session(config: cfg, draft: c.draft, context: c.context, appName: c.target.appName,
                         windowTitle: c.windowTitle, isSelection: c.target.isSelection, rich: c.rich)
@@ -257,11 +268,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         target = c.target
         resultPanel = panel
         panel.makeKeyAndOrderFront(nil)
-        // Keep keyboard shortcuts live: don't let the instruction field grab focus on open.
-        panel.makeFirstResponder(nil)
-        DispatchQueue.main.async { panel.makeFirstResponder(nil) }
+        if c.isReply {
+            // Replies open ready for the gist: type what you want to say, or Return inserts the suggestion.
+            DispatchQueue.main.async { s.focusRequest += 1 }
+        } else {
+            // Keep keyboard shortcuts live: don't let the instruction field grab focus on open.
+            panel.makeFirstResponder(nil)
+            DispatchQueue.main.async { panel.makeFirstResponder(nil) }
+        }
         Log.write("panel shown key=\(panel.isKeyWindow)")
-        let idx = cfg.defaultStyleIndex
+        let idx = c.isReply ? 0 : cfg.defaultStyleIndex
         Task { [weak self] in
             guard let self else { return }
             if cfg.autoStartOllama, await Ollama(cfg.ollamaURL).version(timeout: 0.5) == nil {
@@ -364,6 +380,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         guard let s = session, let t = target, !s.streaming, !s.output.isEmpty else { return }
         let text = s.output
         let rich = s.rich
+        let selectAll = !t.isSelection && !s.isReply   // a reply goes into an empty box: just paste
         closePanel()
         NSRunningApplication(processIdentifier: t.pid)?.activate(options: [])
         worker.queue.asyncAfter(deadline: .now() + 0.12) {
@@ -381,8 +398,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
                     Paster.pasteRich(plain: r.plain, texty: r.json, selectAll: !t.isSelection)
                     Log.write("replace pasted rich selectAll=\(!t.isSelection) missingMentions=\(r.missingMentions.count)")
                 } else if ok {
-                    Paster.paste(text, selectAll: !t.isSelection)
-                    Log.write("replace pasted selectAll=\(!t.isSelection)")
+                    Paster.paste(text, selectAll: selectAll)
+                    Log.write("replace pasted selectAll=\(selectAll)")
                 } else if let rich {
                     let r = rich.toTexty(text)
                     Paster.copyRich(plain: r.plain, texty: r.json)
@@ -424,6 +441,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         menu.addItem(item("Show floating icon", #selector(toggleIcon), on: config.showFloatingIcon))
         menu.addItem(item("Icon on single-line fields too", #selector(toggleSingleLine), on: config.iconOnSingleLineFields))
         menu.addItem(item("Use page context", #selector(toggleContext), on: config.useContext))
+        menu.addItem(item("Suggest replies in empty boxes", #selector(toggleReply), on: config.replyButton))
         if let voice = VoiceProfile.load() {
             let styles = voice.applyTo.joined(separator: ", ")
             menu.addItem(item("Use my voice (\(voice.examples.count) examples, \(styles))", #selector(toggleVoice), on: config.useVoice))
@@ -512,6 +530,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     @objc private func toggleIcon() { config.showFloatingIcon.toggle(); saveConfig() }
     @objc private func toggleSingleLine() { config.iconOnSingleLineFields.toggle(); saveConfig() }
     @objc private func toggleContext() { config.useContext.toggle(); saveConfig() }
+    @objc private func toggleReply() { config.replyButton.toggle(); saveConfig() }
     @objc private func toggleVoice() { config.useVoice.toggle(); saveConfig() }
 
     @objc private func toggleLogin() {

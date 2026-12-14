@@ -15,6 +15,7 @@ enum Screenshots {
         let dark: Bool
         let texty: String?
         let instruction: String
+        var thread: [(name: String, time: String, text: String)] = []
     }
 
     static let draft = "hey can u check the deploy, its been failing since morning. i think its the config change but not sure"
@@ -38,6 +39,12 @@ enum Screenshots {
              dark: false,
              texty: #"{"ops":[{"insert":"hey "},{"attributes":{"slackmention":{"id":"U000000","label":"@maria"}},"insert":"@maria"},{"insert":" can u review "},{"attributes":{"bold":true},"insert":"this"},{"insert":" before friday, its blocking the "},{"attributes":{"link":"https://example.com/release"},"insert":"release"}]}"#,
              instruction: ""),
+        Shot(file: "reply.png", draft: "", styleIndex: 0,
+             output: "Still investigating the checkout deploy failures. I'll check if it's related to yesterday's config change and will update you on whether we should hold the release.",
+             status: "Reply in 2.2s, 0.4k chars of context from Slack. Type what you want to say, or Return inserts this.",
+             dark: false, texty: nil, instruction: "",
+             thread: [("Maria", "10:02 AM", "Heads up, the checkout deploy failed twice this morning on the canary step."),
+                      ("Maria", "10:31 AM", "Any update? Release is at 2pm and I need to know if we should hold it. Also is this related to the config change from yesterday?")]),
     ]
 
     static func render(to dir: URL) {
@@ -58,7 +65,8 @@ enum Screenshots {
             s.styleIndex = shot.styleIndex
             s.models = ["gemma3:12b"]
             s.instruction = shot.instruction
-            let scene = ShotScene(session: s, draft: shot.texty == nil ? shot.draft : "hey @maria can u review this before friday, its blocking the release")
+            let scene = ShotScene(session: s, draft: shot.texty == nil ? shot.draft : "hey @maria can u review this before friday, its blocking the release",
+                                  thread: shot.thread)
                 .environment(\.colorScheme, shot.dark ? .dark : .light)
             let url = dir.appendingPathComponent(shot.file)
             if write(scene, appearance: shot.dark ? .darkAqua : .aqua, to: url) {
@@ -92,22 +100,44 @@ enum Screenshots {
 private struct ShotScene: View {
     @ObservedObject var session: Session
     let draft: String
+    var thread: [(name: String, time: String, text: String)] = []
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if !thread.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(thread.enumerated()), id: \.offset) { _, m in
+                        HStack(alignment: .top, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.7)).frame(width: 30, height: 30)
+                                .overlay(Text(String(m.name.prefix(1))).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white))
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(m.name).font(.system(size: 13, weight: .bold))
+                                    Text(m.time).font(.system(size: 11)).foregroundStyle(.secondary)
+                                }
+                                Text(m.text).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(width: 600, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.12)))
+            }
             ResultView(session: session, onReplace: {}, onCopy: {}, onClose: {})
                 .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .windowBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12)))
                 .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.16), radius: 16, y: 6)
             HStack(alignment: .bottom) {
-                Text(draft)
+                Text(draft.isEmpty ? "Reply..." : draft)
                     .font(.system(size: 14))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(draft.isEmpty ? .tertiary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 ZStack {
                     Circle().fill(Color.accentColor)
-                    Image(systemName: "wand.and.stars").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                    Image(systemName: draft.isEmpty ? "arrowshape.turn.up.left.fill" : "wand.and.stars").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
                 }
                 .frame(width: 24, height: 24)
                 .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
