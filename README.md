@@ -2,7 +2,7 @@
 
 A macOS menu bar app that rewrites what you are typing, in any app, with a language model running on your own Mac through [Ollama](https://ollama.com). No account, no cloud, no telemetry.
 
-Start typing in a text box and a small button appears in its corner. Click it, or press Ctrl+Option+R, pick a style, and press Return to put the rewrite back in place. In an empty box the button becomes a reply arrow and drafts a reply to the conversation instead.
+Start typing in a message box and a small button appears in its corner. Click it, or press Ctrl+Option+R, pick a style, and press Return to put the rewrite back in place. In an empty box the button becomes a reply arrow and drafts a reply to the conversation instead. The button stays out of search bars, address bars and short fields, and the menu bar item can turn Polish off in any app.
 
 ![The rewrite panel above a message box, Professional style selected](docs/screenshots/panel-light.png)
 
@@ -78,7 +78,7 @@ After every rewrite or reply, Polish checks the result. If it contains a file na
 
 ## How it works
 
-Polish polls the focused element of the frontmost app through the Accessibility API. When it is an editable text area, it shows the button. On trigger it reads the draft (the selection if there is one, otherwise the whole field) and walks the accessibility tree upward, collecting the text that sits before the box, nearest first, up to 3,000 characters. Both go to Ollama with the style instruction. The reply streams into the panel.
+Polish polls the focused element of the frontmost app through the Accessibility API. When it is an editable multi-line text area at least 200 points wide, it shows the button. Fields that look like search, filter or address bars are skipped: the macOS search field subrole, combo boxes, Chrome's address bar, and labels or placeholders that start with words like Search, Find or Filter. The hotkey still works in those fields. On trigger it reads the draft (the selection if there is one, otherwise the whole field) and walks the accessibility tree upward, collecting the text that sits before the box, nearest first, up to 3,000 characters. Both go to Ollama with the style instruction. The reply streams into the panel.
 
 Replace focuses the original field again, checks it is still the same field, then pastes. If focus moved, it copies the result instead of pasting into the wrong place.
 
@@ -95,9 +95,9 @@ Menu bar > Edit settings opens `~/Library/Application Support/Polish/config.json
 | `defaultStyle` | `Clearer` | Style used when the panel opens |
 | `useContext` | `true` | Send nearby text as context |
 | `contextChars` | `3000` | Context limit |
-| `showFloatingIcon` | `true` | Show the button on text areas |
-| `iconOnSingleLineFields` | `false` | Also show it on single-line fields |
-| `excludedApps` | terminals | Bundle IDs where Polish stays off |
+| `showFloatingIcon` | `true` | Show the button on message boxes (not search or address bars) |
+| `iconOnSingleLineFields` | `false` | Also show it on single-line fields such as subject lines |
+| `excludedApps` | terminals | Bundle IDs where Polish stays off. "Turn off in (app)" in the menu adds the app you were in |
 | `autoStartOllama` | `true` | Start `ollama serve` with Polish |
 | `stopOllamaOnQuit` | `true` | Stop the server Polish started when it quits |
 | `useVoice` | `true` | Use voice.json when present |

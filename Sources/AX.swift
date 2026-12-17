@@ -118,6 +118,22 @@ enum AX {
                             role: role, frame: f, charCount: n)
     }
 
+    /// True for search bars, address bars, filters and pickers, where a rewrite button only gets
+    /// in the way. Text areas are judged only by how their label starts, because a composer's
+    /// label can carry a channel name ("Message #search-infra").
+    static func isSearchField(_ el: AXUIElement, role: String) -> Bool {
+        if role == kAXComboBoxRole || string(el, kAXSubroleAttribute) == kAXSearchFieldSubrole { return true }
+        let classes = ((copy(el, "AXDOMClassList") as? [String]) ?? []).joined(separator: " ").lowercased()
+        if classes.contains("omnibox") || classes.contains("search") { return true }
+        for attr in [kAXDescriptionAttribute, kAXTitleAttribute, "AXPlaceholderValue"] {
+            let label = (string(el, attr) ?? "").lowercased().trimmingCharacters(in: .whitespaces)
+            if label.isEmpty { continue }
+            if label.range(of: #"^(search|find|filter|address|jump to|go to|look ?up)\b"#, options: .regularExpression) != nil { return true }
+            if role != kAXTextAreaRole, label.range(of: #"\b(search|url)\b"#, options: .regularExpression) != nil { return true }
+        }
+        return false
+    }
+
     /// True if the app's focused element is still the field we started from. Electron can hand
     /// back a fresh element object for the same composer, so fall back to role and geometry.
     static func isStillFocused(_ f: FocusedField) -> Bool {

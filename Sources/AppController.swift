@@ -95,10 +95,12 @@ final class AXWorker {
               app.processIdentifier != getpid(),
               !excluded.contains(app.bundleIdentifier ?? "") else { return nil }
         AX.enableAccessibility(for: app)
-        guard let f = AX.focusedField(in: app, roles: roles) else { return nil }
+        // Narrow boxes are names, tags and other short fields, not messages.
+        guard let f = AX.focusedField(in: app, roles: roles), f.frame.width >= 200 else { return nil }
         // A text area far taller than any screen is a scroll buffer, not a message box.
         let maxH = NSScreen.screens.map(\.frame.height).max() ?? 2000
-        return f.frame.height > maxH * 1.5 ? nil : f
+        if f.frame.height > maxH * 1.5 { return nil }
+        return AX.isSearchField(f.element, role: f.role) ? nil : f
     }
 }
 
@@ -118,6 +120,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     private let worker = AXWorker()
     private var hotKey: HotKey?
     private var lastIconLog = ""
+    private var menuApp: (String, String)?
     private lazy var server = OllamaServer(baseURL: config.ollamaURL)
     private var sigterm: DispatchSourceSignal?
 
@@ -225,7 +228,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         }
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { return }
         if config.excludedApps.contains(app.bundleIdentifier ?? "") {
-            Toast.show("Polish is turned off in \(app.localizedName ?? "this app").")
+            Toast.show("Polish is off in \(app.localizedName ?? "this app"). Turn it back on from the menu bar.")
             return
         }
         iconPanel.orderOut(nil)
@@ -442,6 +445,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         menu.addItem(item("Icon on single-line fields too", #selector(toggleSingleLine), on: config.iconOnSingleLineFields))
         menu.addItem(item("Use page context", #selector(toggleContext), on: config.useContext))
         menu.addItem(item("Suggest replies in empty boxes", #selector(toggleReply), on: config.replyButton))
+        // The status menu does not activate Polish, so the frontmost app is the one the user was in.
+        menuApp = nil
+        if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
+           let bid = app.bundleIdentifier {
+            let name = app.localizedName ?? bid
+            menuApp = (bid, name)
+            let off = config.excludedApps.contains(bid)
+            menu.addItem(item(off ? "Turn on in \(name)" : "Turn off in \(name)", #selector(toggleApp)))
+        }
         if let voice = VoiceProfile.load() {
             let styles = voice.applyTo.joined(separator: ", ")
             menu.addItem(item("Use my voice (\(voice.examples.count) examples, \(styles))", #selector(toggleVoice), on: config.useVoice))
@@ -532,6 +544,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     @objc private func toggleContext() { config.useContext.toggle(); saveConfig() }
     @objc private func toggleReply() { config.replyButton.toggle(); saveConfig() }
     @objc private func toggleVoice() { config.useVoice.toggle(); saveConfig() }
+
+    @objc private func toggleApp() {
+        guard let (bid, name) = menuApp else { return }
+        if let i = config.excludedApps.firstIndex(of: bid) {
+            config.excludedApps.remove(at: i)
+            Toast.show("Polish is back on in \(name).")
+        } else {
+            config.excludedApps.append(bid)
+            Toast.show("Polish is off in \(name). Turn it back on from the menu bar.")
+        }
+        saveConfig()
+    }
 
     @objc private func toggleLogin() {
         let svc = SMAppService.mainApp
