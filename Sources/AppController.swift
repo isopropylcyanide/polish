@@ -71,7 +71,9 @@ final class AXWorker {
     let queue = DispatchQueue(label: "polish.ax", qos: .userInitiated)
     var roles: Set<String> = AX.multiLineRoles
     var excluded: Set<String> = []
+    var excludedSites: [String] = []
     private var timer: DispatchSourceTimer?
+    private var hostCache: (element: AXUIElement, host: String?, at: Date)?
     private var trusted = false
     private var ticks = 0
 
@@ -100,7 +102,24 @@ final class AXWorker {
         // A text area far taller than any screen is a scroll buffer, not a message box.
         let maxH = NSScreen.screens.map(\.frame.height).max() ?? 2000
         if f.frame.height > maxH * 1.5 { return nil }
-        return AX.isSearchField(f.element, role: f.role) ? nil : f
+        if AX.isSearchField(f.element, role: f.role) { return nil }
+        if !excludedSites.isEmpty, let host = host(of: f.element), Config.matches(host: host, in: excludedSites) {
+            return nil
+        }
+        return f
+    }
+
+    /// Page host for a field, cached briefly so the 250 ms poll does not walk the tree every time.
+    private func host(of el: AXUIElement) -> String? {
+        if let c = hostCache, CFEqual(c.element, el), Date().timeIntervalSince(c.at) < 2 { return c.host }
+        let h = AX.siteHost(of: el)
+        hostCache = (el, h, Date())
+        return h
+    }
+
+    /// Host of the page the app's focused element sits in. Call on `queue`.
+    func currentSite(pid: pid_t) -> String? {
+        AX.focusedElement(pid: pid).flatMap(AX.siteHost(of:))
     }
 }
 
@@ -121,6 +140,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     private var hotKey: HotKey?
     private var lastIconLog = ""
     private var menuApp: (String, String)?
+    private var menuSite: String?
     private lazy var server = OllamaServer(baseURL: config.ollamaURL)
     private var sigterm: DispatchSourceSignal?
 
@@ -177,9 +197,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     private func applyConfig() {
         let roles = config.iconOnSingleLineFields ? AX.editableRoles : AX.multiLineRoles
         let excluded = Set(config.excludedApps)
+        let sites = config.excludedSites
         worker.queue.async { [worker] in
             worker.roles = roles
             worker.excluded = excluded
+            worker.excludedSites = sites
         }
     }
 
@@ -235,6 +257,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         let cfg = config
         Log.write("trigger source=\(source) app=\(app.localizedName ?? "?")")
         worker.queue.async { [weak self] in
+            if let host = self?.worker.currentSite(pid: app.processIdentifier), cfg.isExcluded(site: host) {
+                Task { @MainActor in Toast.show("Polish is off on \(host). Turn it back on from the menu bar.") }
+                return
+            }
             let capture = Capture.take(app: app, config: cfg)
             Task { @MainActor in self?.present(capture, config: cfg) }
         }
@@ -447,12 +473,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         menu.addItem(item("Suggest replies in empty boxes", #selector(toggleReply), on: config.replyButton))
         // The status menu does not activate Polish, so the frontmost app is the one the user was in.
         menuApp = nil
+        menuSite = nil
         if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
            let bid = app.bundleIdentifier {
             let name = app.localizedName ?? bid
             menuApp = (bid, name)
             let off = config.excludedApps.contains(bid)
             menu.addItem(item(off ? "Turn on in \(name)" : "Turn off in \(name)", #selector(toggleApp)))
+            let pid = app.processIdentifier
+            menuSite = worker.queue.sync { worker.currentSite(pid: pid) }
+            if let host = menuSite {
+                let siteOff = config.isExcluded(site: host)
+                menu.addItem(item(siteOff ? "Turn on for \(host)" : "Turn off on \(host)", #selector(toggleSite)))
+            }
         }
         if let voice = VoiceProfile.load() {
             let styles = voice.applyTo.joined(separator: ", ")
@@ -544,6 +577,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     @objc private func toggleContext() { config.useContext.toggle(); saveConfig() }
     @objc private func toggleReply() { config.replyButton.toggle(); saveConfig() }
     @objc private func toggleVoice() { config.useVoice.toggle(); saveConfig() }
+
+    @objc private func toggleSite() {
+        guard let host = menuSite else { return }
+        if config.isExcluded(site: host) {
+            config.excludedSites.removeAll { Config.matches(host: host, in: [$0]) }
+            Toast.show("Polish is back on for \(host).")
+        } else {
+            config.excludedSites.append(host)
+            Toast.show("Polish is off on \(host). Turn it back on from the menu bar.")
+        }
+        saveConfig()
+    }
 
     @objc private func toggleApp() {
         guard let (bid, name) = menuApp else { return }

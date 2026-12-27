@@ -70,6 +70,24 @@ enum AX {
         return string(w, kAXTitleAttribute)
     }
 
+    /// Host of the web page that holds the element, from the AXURL of its outermost web area
+    /// (Chrome, Safari and Electron apps report one). Nil for native fields.
+    static func siteHost(of el: AXUIElement) -> String? {
+        var cur: AXUIElement? = el
+        var host: String?
+        for _ in 0..<80 {
+            guard let c = cur else { break }
+            let role = string(c, kAXRoleAttribute)
+            if role == "AXWebArea", let u = copy(c, "AXURL"), CFGetTypeID(u) == CFURLGetTypeID(),
+               let h = (u as! URL).host, !h.isEmpty {
+                host = h.lowercased()
+            }
+            if role == kAXWindowRole || role == kAXApplicationRole { break }
+            cur = element(c, kAXParentAttribute)
+        }
+        return host
+    }
+
     static func raiseWindow(of el: AXUIElement) {
         guard let w = element(el, kAXWindowAttribute) else { return }
         AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)

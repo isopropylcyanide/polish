@@ -17,6 +17,7 @@ struct Config: Codable {
     var asciiPunctuation = true
     var logContent = false
     var excludedApps = Config.defaultExcludedApps
+    var excludedSites = Config.defaultExcludedSites
     var autoStartOllama = true
     var useVoice = true
     var stopOllamaOnQuit = true
@@ -29,7 +30,7 @@ struct Config: Codable {
 
     enum CodingKeys: String, CodingKey {
         case ollamaURL, model, temperature, defaultStyle, useContext, contextChars, showFloatingIcon
-        case iconOnSingleLineFields, asciiPunctuation, logContent, excludedApps, autoStartOllama, stopOllamaOnQuit, useVoice
+        case iconOnSingleLineFields, asciiPunctuation, logContent, excludedApps, excludedSites, autoStartOllama, stopOllamaOnQuit, useVoice
         case systemPrompt, styles, replyButton, yourName, replySystemPrompt, replyStyles
     }
 
@@ -50,6 +51,7 @@ struct Config: Codable {
         asciiPunctuation = try c.decodeIfPresent(Bool.self, forKey: .asciiPunctuation) ?? d.asciiPunctuation
         logContent = try c.decodeIfPresent(Bool.self, forKey: .logContent) ?? d.logContent
         excludedApps = try c.decodeIfPresent([String].self, forKey: .excludedApps) ?? d.excludedApps
+        excludedSites = try c.decodeIfPresent([String].self, forKey: .excludedSites) ?? d.excludedSites
         autoStartOllama = try c.decodeIfPresent(Bool.self, forKey: .autoStartOllama) ?? d.autoStartOllama
         stopOllamaOnQuit = try c.decodeIfPresent(Bool.self, forKey: .stopOllamaOnQuit) ?? d.stopOllamaOnQuit
         useVoice = try c.decodeIfPresent(Bool.self, forKey: .useVoice) ?? d.useVoice
@@ -73,11 +75,34 @@ struct Config: Codable {
         styles.firstIndex { $0.name.lowercased() == defaultStyle.lowercased() } ?? 0
     }
 
-    /// Bundle IDs where the icon and hotkey stay off (terminals expose their whole buffer as a text area).
+    /// Bundle IDs where the icon and hotkey stay off. Terminals expose their whole buffer as a
+    /// text area, and chatbot apps take prompts, not messages to people.
     static let defaultExcludedApps = [
         "com.googlecode.iterm2", "com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
         "io.alacritty", "net.kovidgoyal.kitty", "com.github.wez.wezterm",
+        "com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex",
     ]
+
+    /// Websites where Polish stays off: chatbots, plus Google Search and its AI Mode. An entry
+    /// also covers its subdomains, so "perplexity.ai" covers "www.perplexity.ai".
+    static let defaultExcludedSites = [
+        "chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com", "aistudio.google.com",
+        "notebooklm.google.com", "www.google.com", "perplexity.ai", "copilot.microsoft.com",
+        "chat.deepseek.com", "grok.com", "meta.ai", "chat.mistral.ai", "poe.com",
+    ]
+
+    func isExcluded(site host: String?) -> Bool {
+        guard let host else { return false }
+        return Config.matches(host: host, in: excludedSites)
+    }
+
+    static func matches(host: String, in sites: [String]) -> Bool {
+        let h = host.lowercased()
+        return sites.contains { s in
+            let e = s.lowercased().trimmingCharacters(in: .whitespaces)
+            return !e.isEmpty && (h == e || h.hasSuffix("." + e))
+        }
+    }
 
     static let defaultSystemPrompt = """
     You rewrite a message the user is about to send. You are editing their draft, never replying to it.
@@ -142,6 +167,7 @@ struct Config: Codable {
         try c.encode(asciiPunctuation, forKey: .asciiPunctuation)
         try c.encode(logContent, forKey: .logContent)
         try c.encode(excludedApps, forKey: .excludedApps)
+        try c.encode(excludedSites, forKey: .excludedSites)
         try c.encode(autoStartOllama, forKey: .autoStartOllama)
         try c.encode(stopOllamaOnQuit, forKey: .stopOllamaOnQuit)
         try c.encode(useVoice, forKey: .useVoice)
